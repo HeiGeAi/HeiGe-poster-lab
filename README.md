@@ -1,5 +1,7 @@
 # HeiGe-poster-lab
 
+[![CI](https://github.com/HeiGeAi/HeiGe-poster-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/HeiGeAi/HeiGe-poster-lab/actions/workflows/ci.yml)
+
 一个 Claude Code / Codex skill，用于生成具有**裸眼 3D 纵深、故障艺术撕裂、Y2K 亚文化杂志风格**的高冲击海报。
 
 它把视觉风格控制、双引擎生图链路和规格文件机制打包在一起：既可以零配置走 codex 内置生图，也可以接任意 OpenAI 兼容的第三方图像 API。
