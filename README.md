@@ -40,7 +40,7 @@ HeiGe-poster-lab/
 ├── config.example.json         # API 配置示例
 ├── requirements.txt            # Python 依赖
 ├── README.md                   # 本文件
-├── LICENSE                     # MIT
+├── LICENSE                     # MITNC-1.0
 ├── .gitignore
 ├── assets/
 │   ├── approved-reference.png  # 官方风格锚点参考图
@@ -129,7 +129,11 @@ python3 scripts/edit.py --input scene.jpg --input face.jpg --prompt "以图1为�
 
 ## 协议
 
-MIT License. Copyright (c) 2026 HeiGeAi (Blake Xu).
+本项目的原创部分采用 [MIT + NO CLAUDE (MITNC-1.0)](LICENSE)。该许可不向 Anthropic 及第 2 条列明的其他主体授权。此前按 MIT 发布的版本仍适用 MIT，第三方内容保留原许可。
+
+Original work is available under [MIT + NO CLAUDE (MITNC-1.0)](LICENSE). Section 2 excludes Anthropic and the other parties defined there. Earlier MIT versions and third-party materials retain their original licenses.
+
+Copyright (c) 2026 HeiGeAi (Blake Xu).
 
 ## 致谢
 
