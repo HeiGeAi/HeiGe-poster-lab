@@ -50,6 +50,10 @@ try:
         validate_download_url,
         validate_output_path,
         preflight_batch_outputs,
+        validate_reference_image,
+        RETRYABLE_STATUS_CODES,
+        unknown_outcome,
+        validate_request,
     )
 except ImportError:
     from image_output import (
@@ -63,6 +67,10 @@ except ImportError:
         validate_download_url,
         validate_output_path,
         preflight_batch_outputs,
+        validate_reference_image,
+        RETRYABLE_STATUS_CODES,
+        unknown_outcome,
+        validate_request,
     )
 
 # ---------------------------------------------------------------------------
@@ -98,7 +106,6 @@ ASPECT_SIZE_MAP = {
 SUPPORTED_IMAGE_FORMATS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 MAX_IMAGE_SIZE_MB = 10
 TIMEOUT_SECONDS = 600
-RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 DEFAULT_MAX_N = 6
 
 _print_lock = threading.Lock()
@@ -203,12 +210,33 @@ def resolve_model(cli_model: str | None = None, config: dict | None = None) -> s
 # 图片读取
 # ---------------------------------------------------------------------------
 
+def _input_paths(value) -> list[str]:
+    if isinstance(value, (str, Path)):
+        value = [value]
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError("input 不能为空，须为图片路径或路径列表")
+    if not all(isinstance(p, (str, Path)) and str(p).strip() for p in value):
+        raise ValueError("input 必须是图片路径或非空路径列表")
+    return [str(p) for p in value]
+
+
+def _preflight_inputs(value, outputs: dict[Path, int], index: int) -> None:
+    # Discard one reference at a time instead of keeping the entire batch in memory.
+    for path in _input_paths(value):
+        owner = outputs.get(Path(path).resolve(strict=True))
+        if owner is not None and owner != index:
+            raise ValueError(f"参考图会被任务 #{owner} 覆盖，请为两项指定独立路径")
+        validate_reference_image(read_image_bytes(path)[0])
+
+
 def read_image_bytes(image_path: str) -> tuple[bytes, str]:
     path = Path(image_path)
 
     if not path.exists():
         raise FileNotFoundError(f"图片文件不存在: {image_path}")
 
+    if not path.is_file():
+        raise ValueError(f"图片路径必须是普通文件: {image_path}")
     suffix = path.suffix.lower()
     if suffix not in SUPPORTED_IMAGE_FORMATS:
         raise ValueError(
@@ -291,6 +319,10 @@ def _edit_core(
     task_label: str = "",
 ) -> dict:
     tag = f"[HeiGe-poster-lab 编辑{' ' + task_label if task_label else ''}]"
+    try:
+        validate_request(prompt, aspect_ratio, VALID_ASPECT_RATIOS)
+    except ValueError as e:
+        return {"success": False, "error": str(e)}
     if output_path is None:
         output_path = str(OUTPUT_DIR / "output.png")
     try:
@@ -298,18 +330,8 @@ def _edit_core(
     except (OSError, OutputPathError) as e:
         return {"success": False, "error": f"输出路径校验失败: {e}"}
 
-    if isinstance(input_image, (str, Path)):
-        input_paths = [str(input_image)] if str(input_image).strip() else []
-    elif isinstance(input_image, list):
-        if not all(isinstance(p, (str, Path)) and str(p).strip() for p in input_image):
-            return {"success": False, "error": "input 必须是图片路径或非空路径列表"}
-        input_paths = [str(p) for p in input_image]
-    else:
-        return {"success": False, "error": "input 必须是图片路径或路径列表"}
-    if not input_paths:
-        return {"success": False, "error": "input 不能为空"}
-
     try:
+        input_paths = _input_paths(input_image)
         images = [read_image_bytes(p) for p in input_paths]
     except (OSError, ValueError) as e:
         return {"success": False, "error": f"读取图片失败: {e}"}
@@ -334,20 +356,21 @@ def _edit_core(
         t0 = time.time()
         try:
             resp = _request_once(prompt, images, TIMEOUT_SECONDS, api_key, base_url, model, resolved_size)
-        except httpx.TimeoutException:
-            last_error = "请求超时"
-            _safe_print(f"{tag} 请求超时", file=sys.stderr)
+        except (httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ConnectError) as error:
+            last_error = f"未能建立连接（{type(error).__name__}）"
+            _safe_print(f"{tag} {last_error}", file=sys.stderr)
             continue
-        except httpx.HTTPError as e:
-            last_error = f"连接失败: {e}"
-            _safe_print(f"{tag} 连接失败: {e}", file=sys.stderr)
-            continue
+        except httpx.HTTPError as error:
+            return unknown_outcome(type(error).__name__)
 
         elapsed = time.time() - t0
 
         if resp.status_code == 200:
             _safe_print(f"{tag} API 响应成功，耗时 {elapsed:.1f}s")
             break
+
+        if resp.status_code in {500, 502, 504}:
+            return unknown_outcome(f"HTTP {resp.status_code}", resp)
 
         if resp.status_code in RETRYABLE_STATUS_CODES and attempt < max_retries:
             try:
@@ -457,6 +480,14 @@ def edit_batch(
     except (OSError, ValueError, TypeError) as exc:
         return [{"success": False, "index": i, "error": f"批量输出校验失败: {exc}"}
                 for i in range(len(tasks))]
+    outputs = {Path(task["output"]): i for i, task in enumerate(tasks, start=1)}
+    for index, task in enumerate(tasks, start=1):
+        try:
+            validate_request(task.get("prompt"), task.get("aspect_ratio", "1:1"), VALID_ASPECT_RATIOS)
+            _preflight_inputs(task.get("input"), outputs, index)
+        except (OSError, ValueError) as exc:
+            return [{"success": False, "index": i, "error": f"任务 #{index} 参数校验失败: {exc}"}
+                    for i in range(len(tasks))]
     num_tasks = len(tasks)
 
     if workers <= 0:
@@ -557,7 +588,7 @@ def main():
     parser.add_argument(
         "--retry", "-r", type=int, default=3,
         choices=range(0, 11), metavar="0-10",
-        help="每个任务的最大重试次数（默认: 3）",
+        help="连接建立失败、连接池等待超时或收到 HTTP 429、503 时的最大重试次数（默认: 3）",
     )
 
     parser.add_argument(

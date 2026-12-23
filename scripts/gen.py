@@ -55,6 +55,9 @@ try:
         validate_download_url,
         validate_output_path,
         preflight_batch_outputs,
+        RETRYABLE_STATUS_CODES,
+        unknown_outcome,
+        validate_request,
     )
 except ImportError:
     from image_output import (
@@ -68,6 +71,9 @@ except ImportError:
         validate_download_url,
         validate_output_path,
         preflight_batch_outputs,
+        RETRYABLE_STATUS_CODES,
+        unknown_outcome,
+        validate_request,
     )
 
 # ---------------------------------------------------------------------------
@@ -112,7 +118,6 @@ ASPECT_SIZE_MAP = {
 }
 
 TIMEOUT_SECONDS = 600
-RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 DEFAULT_MAX_N = 6
 
 _print_lock = threading.Lock()
@@ -312,6 +317,10 @@ def _generate_core(
     task_label: str = "",
 ) -> dict:
     tag = f"[HeiGe-poster-lab{' ' + task_label if task_label else ''}]"
+    try:
+        validate_request(prompt, aspect_ratio, VALID_ASPECT_RATIOS)
+    except ValueError as e:
+        return {"success": False, "error": str(e)}
     if output_path is None:
         output_path = str(OUTPUT_DIR / "output.png")
     try:
@@ -345,20 +354,21 @@ def _generate_core(
         t0 = time.time()
         try:
             resp = _request_once(payload, TIMEOUT_SECONDS, api_key, base_url)
-        except httpx.TimeoutException:
-            last_error = "请求超时"
-            _safe_print(f"{tag} 请求超时", file=sys.stderr)
+        except (httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ConnectError) as error:
+            last_error = f"未能建立连接（{type(error).__name__}）"
+            _safe_print(f"{tag} {last_error}", file=sys.stderr)
             continue
-        except httpx.HTTPError as e:
-            last_error = f"连接失败: {e}"
-            _safe_print(f"{tag} 连接失败: {e}", file=sys.stderr)
-            continue
+        except httpx.HTTPError as error:
+            return unknown_outcome(type(error).__name__)
 
         elapsed = time.time() - t0
 
         if resp.status_code == 200:
             _safe_print(f"{tag} API 响应成功，耗时 {elapsed:.1f}s")
             break
+
+        if resp.status_code in {500, 502, 504}:
+            return unknown_outcome(f"HTTP {resp.status_code}", resp)
 
         if resp.status_code in RETRYABLE_STATUS_CODES and attempt < max_retries:
             try:
@@ -466,6 +476,12 @@ def generate_batch(
     except (OSError, ValueError, TypeError) as exc:
         return [{"success": False, "index": i, "error": f"批量输出校验失败: {exc}"}
                 for i in range(len(tasks))]
+    for index, task in enumerate(tasks, start=1):
+        try:
+            validate_request(task.get("prompt"), task.get("aspect_ratio", "1:1"), VALID_ASPECT_RATIOS)
+        except (OSError, ValueError) as exc:
+            return [{"success": False, "index": i, "error": f"任务 #{index} 参数校验失败: {exc}"}
+                    for i in range(len(tasks))]
     num_tasks = len(tasks)
 
     if workers <= 0:
@@ -566,7 +582,7 @@ def main():
     parser.add_argument(
         "--retry", "-r", type=int, default=3,
         choices=range(0, 11), metavar="0-10",
-        help="每个任务的最大重试次数（默认: 3）",
+        help="连接建立失败、连接池等待超时或收到 HTTP 429、503 时的最大重试次数（默认: 3）",
     )
 
     parser.add_argument(

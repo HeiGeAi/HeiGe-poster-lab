@@ -178,7 +178,9 @@ class ResponseRegressionTests(unittest.TestCase):
     def test_worker_exception_keeps_complete_batch_summary(self):
         for module, core_name, batch in ((gen, "_generate_core", gen.generate_batch), (edit, "_edit_core", edit.edit_batch)):
             with tempfile.TemporaryDirectory() as tmp:
-                tasks = [{"prompt": "p", "input": "unused.png", "output": str(Path(tmp).resolve() / f"{i}.png")} for i in range(2)]
+                source = Path(tmp) / "source.png"
+                source.write_bytes(png())
+                tasks = [{"prompt": "p", "input": str(source), "output": str(Path(tmp).resolve() / f"{i}.png")} for i in range(2)]
                 with patch.object(module, core_name, side_effect=[RuntimeError("bad worker"), {"success": True, "path": "ok.png"}]):
                     results = batch(tasks, "fake", "https://example.test", "fake", workers=1)
                 self.assertEqual([r["success"] for r in results], [False, True])

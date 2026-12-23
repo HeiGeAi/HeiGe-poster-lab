@@ -326,6 +326,40 @@ def validate_output_path(output_path: str | Path) -> Path:
     return output
 
 
+def validate_reference_image(data: bytes) -> None:
+    """Decode the reference before submitting other paid jobs in the batch."""
+    Image = _image_decoder()
+    try:
+        with Image.open(io.BytesIO(data), formats=["JPEG", "PNG", "WEBP", "GIF"]) as image:
+            if image.width * image.height > _MAX_PIXELS:
+                raise ImageResponseError("参考图像素数超出限制")
+            image.load()
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise ImageResponseError(f"参考图无法解码: {exc}") from exc
+
+
+def validate_request(prompt, aspect_ratio, allowed_ratios) -> None:
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError("prompt 必须是非空字符串")
+    if aspect_ratio not in allowed_ratios:
+        raise ValueError(f"aspect_ratio 非法: {aspect_ratio!r}")
+
+
+# A billable POST can succeed upstream even when a gateway loses the result.
+RETRYABLE_STATUS_CODES = {429, 503}
+
+
+def unknown_outcome(reason: str, response=None) -> dict:
+    result = {
+        "success": False,
+        "outcome_unknown": True,
+        "error": f"结果待确认（{reason}）。请求可能已被受理，已停止自动重发，请先核对服务端记录。",
+    }
+    if response is not None and response.headers.get("x-request-id"):
+        result["request_id"] = response.headers["x-request-id"]
+    return result
+
+
 def preflight_batch_outputs(tasks: list) -> list:
     """Validate the entire batch before starting any provider request.
 
